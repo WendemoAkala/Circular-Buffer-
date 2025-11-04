@@ -1,0 +1,587 @@
+---------------------------CyclicBuffer--------------------------------
+package buffer;
+
+import messages.Message;
+
+import java.util.Arrays;
+
+public class CyclicBuffer {
+    private Message[] buffer;
+    private int head = 0;
+    private int tail = 0;
+    private int size = 0;
+    private boolean overwrite;
+
+    private boolean overflowFlag = false;
+    private boolean underflowFlag = false;
+    private boolean dataLossResizeFlag = false;
+
+    public CyclicBuffer(int capacity, boolean overwrite) {
+        if (capacity < 1 || capacity > 100)
+            throw new IllegalArgumentException("Capacity must be 1–100");
+        this.buffer = new Message[capacity];
+        this.overwrite = overwrite;
+    }
+
+    public void push(Message msg) throws BufferOverflowException {
+        if (isFull()) {
+
+            if (!overwrite) {
+                overflowFlag = true;
+
+                throw new BufferOverflowException("Buffer full — overwrite disabled");
+            }
+            try {
+                pop(); // remove oldest
+            } catch (BufferUnderflowException e) {
+                // Should never happen — safe to ignore or log
+                System.err.println("Unexpected underflow while overwriting: " + e.getMessage());
+            }
+        }
+        buffer[tail] = msg;
+        tail = (tail + 1) % buffer.length;
+        size++;
+    }
+
+    public Message pop() throws BufferUnderflowException {
+        if (isEmpty()) {
+            underflowFlag = true;
+            throw new BufferUnderflowException("Buffer empty");
+        }
+        Message msg = buffer[head];
+        buffer[head] = null;
+        head = (head + 1) % buffer.length;
+        size--;
+        return msg;
+    }
+
+    public Message popOrNull() {
+        if (isEmpty()) {
+            underflowFlag = true;
+            return null;
+        }
+        try {
+            return pop();
+        } catch (BufferUnderflowException e) {
+            return null;
+        }
+    }
+
+    public void resize(int newCapacity) {
+        if (newCapacity < 1 || newCapacity > 100)
+            throw new IllegalArgumentException("Invalid capacity");
+
+        if (newCapacity == buffer.length) return;
+
+        if (size > newCapacity) {
+            if (overwrite) {
+                int removeCount = size - newCapacity;
+                for (int i = 0; i < removeCount; i++) popOrNull();
+                dataLossResizeFlag = true;
+            } else {
+                System.out.println("Resize rejected: would lose data and overwrite=false");
+                return;
+            }
+        }
+
+        Message[] newBuffer = new Message[newCapacity];
+        for (int i = 0; i < size; i++)
+            newBuffer[i] = buffer[(head + i) % buffer.length];
+        buffer = newBuffer;
+        head = 0;
+        tail = size % newCapacity;
+    }
+
+    public int getSize() {
+        return size;
+    }
+
+    public int getMaxSize() {
+        return buffer.length;
+    }
+
+    public boolean isFull() {
+        return size == buffer.length;
+    }
+
+    public boolean isEmpty() {
+        return size == 0;
+    }
+
+    public void clearFlags() {
+        overflowFlag = false;
+        underflowFlag = false;
+        dataLossResizeFlag = false;
+    }
+
+    public boolean getOverflowFlag() {
+        boolean temp = overflowFlag;
+        overflowFlag = false;
+        return temp;
+    }
+
+    public boolean getUnderflowFlag() {
+        boolean temp = underflowFlag;
+        underflowFlag = false;
+        return temp;
+    }
+
+    public boolean getDataLossResizeFlag() {
+        boolean temp = dataLossResizeFlag;
+        dataLossResizeFlag = false;
+        return temp;
+    }
+
+    @Override
+    public String toString() {
+        return Arrays.toString(buffer);
+    }
+}
+
+--------------------------------BufferOverflowException-----------------------------
+
+package buffer;
+
+public class BufferOverflowException extends Exception {
+    public BufferOverflowException(String msg) {
+        super(msg);
+    }
+}
+
+
+-------------------------------BufferUnderflowException-----------------------------
+
+package buffer;
+
+public class BufferUnderflowException extends Exception {
+    public BufferUnderflowException(String msg) {
+        super(msg);
+    }
+}
+
+-------------------------------InvalidMessageException------------------------------
+
+package buffer;
+
+public class InvalidMessageException extends Exception {
+    public InvalidMessageException(String msg) {
+        super(msg);
+    }
+}
+
+---------------------------------messages-------------------------------------------
+
+package messages;
+
+public abstract class Message {
+    protected int sensorId;
+    protected String msgType;
+
+    public Message(int sensorId, String msgType) {
+        this.sensorId = sensorId;
+        this.msgType = msgType;
+    }
+
+    public int getSensorId() {
+        return sensorId;
+    }
+
+    public String getMsgType() {
+        return msgType;
+    }
+
+    public abstract String toString();
+}
+
+
+---------------------------------LocationMessage------------------------------------
+
+package messages;
+
+public class LocationMessage extends Message {
+    private double longitude;
+    private double latitude;
+
+    public LocationMessage(int sensorId, double longitude, double latitude) {
+        super(sensorId, "GPS");
+        if (longitude < -180 || longitude > 180)
+            throw new IllegalArgumentException("Longitude out of range");
+        if (latitude < -90 || latitude > 90)
+            throw new IllegalArgumentException("Latitude out of range");
+        this.longitude = longitude;
+        this.latitude = latitude;
+    }
+
+    public double getLongitude() {
+        return longitude;
+    }
+
+    public double getLatitude() {
+        return latitude;
+    }
+
+    @Override
+    public String toString() {
+        return String.format("[%03d GPS] Lon: %.6f, Lat: %.6f", sensorId, longitude, latitude);
+    }
+}
+
+
+---------------------------------SettingsMessage------------------------------------
+
+package messages;
+
+public class SettingsMessage extends Message {
+    private boolean onOff;
+    private int msgsPerSecond;
+
+    public SettingsMessage(int sensorId, boolean onOff, int msgsPerSecond) {
+        super(sensorId, "SET");
+        if (msgsPerSecond < 0 || msgsPerSecond > 1000)
+            throw new IllegalArgumentException("msgsPerSecond must be 0–1000");
+        this.onOff = onOff;
+        this.msgsPerSecond = msgsPerSecond;
+    }
+
+    public boolean isOn() {
+        return onOff;
+    }
+
+    public int getMsgsPerSecond() {
+        return msgsPerSecond;
+    }
+
+    @Override
+    public String toString() {
+        return String.format("[%03d SET] On: %b, Msg/s: %d", sensorId, onOff, msgsPerSecond);
+    }
+}
+
+---------------------------------TelemetryMessage-----------------------------------
+
+package messages;
+
+public class TelemetryMessage extends Message {
+    private int batteryStatus;
+
+    public TelemetryMessage(int sensorId, int batteryStatus) {
+        super(sensorId, "TEL");
+        if (batteryStatus < 0 || batteryStatus > 100)
+            throw new IllegalArgumentException("Battery status must be between 0 and 100");
+        this.batteryStatus = batteryStatus;
+    }
+
+    public int getBatteryStatus() {
+        return batteryStatus;
+    }
+
+    @Override
+    public String toString() {
+        return String.format("[%03d TEL] Battery: %d%%", sensorId, batteryStatus);
+    }
+}
+
+---------------------------------MessageFactory-------------------------------------
+
+package messages;
+
+import buffer.InvalidMessageException;
+
+public class MessageFactory {
+    public static Message parse(String raw) throws InvalidMessageException {
+        try {
+            if (raw.length() < 6)
+                throw new InvalidMessageException("Message too short");
+
+            int sensorId = Integer.parseInt(raw.substring(0, 3));
+            String type = raw.substring(3, 6);
+            String data = raw.substring(6);
+
+            switch (type) {
+                case "TEL":
+                    int battery = Integer.parseInt(data);
+                    return new TelemetryMessage(sensorId, battery);
+
+                case "GPS":
+                    String[] coords = data.split(",");
+                    if (coords.length != 2)
+                        throw new InvalidMessageException("Invalid GPS data");
+                    double lon = Double.parseDouble(coords[0]);
+                    double lat = Double.parseDouble(coords[1]);
+                    return new LocationMessage(sensorId, lon, lat);
+
+                case "SET":
+                    String[] parts = data.split(",");
+                    if (parts.length != 2)
+                        throw new InvalidMessageException("Invalid SET data");
+                    boolean onOff = parts[0].trim().equals("1");
+                    int rate = Integer.parseInt(parts[1]);
+                    return new SettingsMessage(sensorId, onOff, rate);
+
+                default:
+                    throw new InvalidMessageException("Unknown message type: " + type);
+            }
+        } catch (Exception e) {
+            throw new InvalidMessageException("Parse error: " + e.getMessage());
+        }
+    }
+}
+
+--------------------------------Main------------------------------------------------
+
+import buffer.*;
+import messages.*;
+
+public class Main {
+    public static void main(String[] args) {
+        try {
+            CyclicBuffer buffer = new CyclicBuffer(3, true);
+
+            Message m1 = MessageFactory.parse("001GPS-73.994454,40.750042");
+            Message m2 = MessageFactory.parse("042TEL85");
+            Message m3 = MessageFactory.parse("123SET1,10");
+
+            buffer.push(m2);
+            buffer.push(m3);
+            buffer.push(m1);
+
+            System.out.println("Buffer: " + buffer);
+
+            buffer.push(MessageFactory.parse("555TEL99")); // overwrite oldest
+            System.out.println("After overwrite: " + buffer);
+
+            System.out.println("Pop: " + buffer.pop());
+            System.out.println("Pop: " + buffer.pop());
+
+            buffer.resize(2);
+            System.out.println("After resize: " + buffer);
+
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+
+----------------------------------TestCircularBuffer----------------------------------
+
+package tests;
+
+import buffer.BufferOverflowException;
+import buffer.BufferUnderflowException;
+import buffer.CyclicBuffer;
+import buffer.InvalidMessageException;
+import messages.*;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+public class TestCircularBuffer {
+
+    // הודעות בדיקה גלובליות לשימוש ב-Buffer וב-Factory
+    private Message m1, m2, m3, m4;
+
+    @BeforeEach
+    void setUp() throws InvalidMessageException {
+        // יצירת הודעות באמצעות המפעל לבדיקות Buffer
+        // m1: 001TEL50
+        m1 = MessageFactory.parse("001TEL50");
+        // m2: 002GPS10.0,20.0
+        m2 = MessageFactory.parse("002GPS10.0,20.0");
+        // m3: 003SET0,5
+        m3 = MessageFactory.parse("003SET0,5");
+        // m4: 004TEL100
+        m4 = MessageFactory.parse("004TEL100");
+    }
+
+    // =============================================================
+    // בדיקות MessageFactory ו-Message Validation
+    // =============================================================
+
+    @Test
+    void testValidMessages() throws InvalidMessageException {
+        // 1. בדיקת GPS
+        Message msg1 = MessageFactory.parse("001GPS-73.994454,40.750042");
+        assertInstanceOf(LocationMessage.class, msg1);
+        LocationMessage lm = (LocationMessage) msg1;
+        assertEquals(1, lm.getSensorId());
+        assertEquals(-73.994454, lm.getLongitude(), 0.000001);
+        assertEquals(40.750042, lm.getLatitude(), 0.000001);
+
+        // 2. בדיקת TEL
+        Message msg2 = MessageFactory.parse("042TEL85");
+        assertInstanceOf(TelemetryMessage.class, msg2);
+        TelemetryMessage tm = (TelemetryMessage) msg2;
+        assertEquals(85, tm.getBatteryStatus());
+
+        // 3. בדיקת SET
+        Message msg3 = MessageFactory.parse("123SET1,10");
+        assertInstanceOf(SettingsMessage.class, msg3);
+        SettingsMessage sm = (SettingsMessage) msg3;
+        assertTrue(sm.isOn()); // 1 = true
+        assertEquals(10, sm.getMsgsPerSecond());
+    }
+
+    @Test
+    void testInvalidMessages() {
+        // 1. Type לא קיים
+        assertThrows(InvalidMessageException.class, () -> {
+            MessageFactory.parse("001XXXDATA");
+        });
+
+        // 2. נתוני GPS לא תקינים (Longitude מחוץ לטווח)
+        assertThrows(InvalidMessageException.class, () -> {
+            MessageFactory.parse("001GPS-181.0,40.0");
+        });
+
+        // 3. נתוני TEL לא תקינים (פורמט לא נומרי)
+        assertThrows(InvalidMessageException.class, () -> {
+            MessageFactory.parse("042TELAB");
+        });
+
+        // 4. נתוני SET לא תקינים (Rate מחוץ לטווח)
+        assertThrows(InvalidMessageException.class, () -> {
+            MessageFactory.parse("123SET1,1001");
+        });
+    }
+
+    // =============================================================
+    // בדיקות CyclicBuffer
+    // =============================================================
+
+    @Test
+    void testFIFOOOrdering() throws BufferOverflowException, BufferUnderflowException {
+        // בדיקת סדר FIFO בסיסי
+        CyclicBuffer cb = new CyclicBuffer(3, false);
+        cb.push(m1);
+        cb.push(m2);
+
+        assertEquals(m1, cb.pop(), "FIFO: First In should be First Out");
+        assertEquals(m2, cb.pop());
+        assertTrue(cb.isEmpty());
+    }
+
+    @Test
+    void testUnderflow() {
+        // בדיקת תת-גלישה וחריגה
+        CyclicBuffer cb = new CyclicBuffer(2, false);
+        assertTrue(cb.isEmpty());
+
+        // pop() מחוצץ ריק צריך להשליך חריגה
+        assertThrows(BufferUnderflowException.class, cb::pop);
+        assertTrue(cb.getUnderflowFlag(), "Underflow flag should be set.");
+
+        // בדיקה עם popOrNull
+        assertNull(cb.popOrNull());
+        assertTrue(cb.getUnderflowFlag(), "Underflow flag should be set again.");
+    }
+
+    @Test
+    void testOverflowNoOverwrite() throws BufferOverflowException {
+        // בדיקת גלישה ללא דריסה (הגדרת Flag והשלכת Exception)
+        CyclicBuffer cb = new CyclicBuffer(2, false);
+        cb.push(m1);
+        cb.push(m2);
+        assertTrue(cb.isFull());
+
+        // ניסיון push נוסף - גלישה
+        assertThrows(BufferOverflowException.class, () -> cb.push(m3));
+
+        assertTrue(cb.getOverflowFlag(), "Overflow flag should be set.");
+        assertEquals(2, cb.getSize(), "Size should remain 2 after overflow.");
+    }
+
+    @Test
+    void testOverflowWithOverwrite() throws BufferOverflowException, BufferUnderflowException {
+        // בדיקת גלישה עם דריסה
+        CyclicBuffer cb = new CyclicBuffer(2, true);
+        cb.push(m1); // Oldest (will be overwritten)
+        cb.push(m2);
+
+        // Push נוסף - דריסת m1
+        cb.push(m3); // m3 replaces m1
+
+        assertEquals(2, cb.getSize());
+        assertFalse(cb.getOverflowFlag(), "Overflow flag should NOT be set with overwrite.");
+
+        assertEquals(m2, cb.pop(), "m2 should be the oldest now (FIFO).");
+        assertEquals(m3, cb.pop());
+        assertTrue(cb.isEmpty());
+    }
+
+    @Test
+    void testDynamicResizeIncrease() throws BufferOverflowException, BufferUnderflowException {
+        // הגדלת קיבולת
+        CyclicBuffer cb = new CyclicBuffer(2, false);
+        cb.push(m1);
+        cb.push(m2);
+
+        cb.resize(5); // הגדלה ל-5
+
+        assertEquals(5, cb.getMaxSize());
+        assertEquals(2, cb.getSize());
+        assertFalse(cb.getDataLossResizeFlag());
+
+        // בדיקת המשך פעולת FIFO לאחר resize
+        cb.push(m3);
+        assertEquals(m1, cb.pop());
+        assertEquals(m2, cb.pop());
+        assertEquals(m3, cb.pop());
+    }
+
+    @Test
+    void testDynamicResizeDecreaseNoLoss() throws BufferOverflowException, BufferUnderflowException {
+        // הקטנת קיבולת ללא אובדן נתונים
+        CyclicBuffer cb = new CyclicBuffer(5, false);
+        cb.push(m1);
+        cb.push(m2);
+        assertEquals(2, cb.getSize());
+
+        cb.resize(3); // מ-5 ל-3 (Size=2 <= New Capacity=3)
+
+        assertEquals(3, cb.getMaxSize());
+        assertEquals(2, cb.getSize());
+        assertFalse(cb.getDataLossResizeFlag());
+        assertEquals(m1, cb.pop());
+        assertEquals(m2, cb.pop());
+    }
+
+    @Test
+    void testDynamicResizeDecreaseWithLossRejected() throws BufferOverflowException {
+        // הקטנת קיבולת עם אובדן נתונים (Overwrite=False -> דחייה)
+        CyclicBuffer cb = new CyclicBuffer(5, false);
+        cb.push(m1);
+        cb.push(m2);
+        cb.push(m3); // Size=3
+
+        // resize לא מחזיר False, הוא פשוט עוצר את השיטה ומדפיס הודעה.
+        // נוודא שהמצב לא השתנה.
+        cb.resize(2); // הקטנה ל-2 (Size=3 > New Capacity=2)
+
+        assertEquals(5, cb.getMaxSize(), "Capacity should remain unchanged.");
+        assertEquals(3, cb.getSize(), "Contents should remain unchanged.");
+        assertFalse(cb.getDataLossResizeFlag());
+    }
+
+    @Test
+    void testDynamicResizeDecreaseWithLossAccepted() throws BufferOverflowException, BufferUnderflowException {
+        // הקטנת קיבולת עם אובדן נתונים (Overwrite=True -> קבלה)
+        CyclicBuffer cb = new CyclicBuffer(5, true);
+        cb.push(m1); // יזרק (Oldest)
+        cb.push(m2); // יזרק
+        cb.push(m3); // ישמר (New Oldest)
+        cb.push(m4); // ישמר
+        assertEquals(4, cb.getSize());
+
+        cb.resize(2); // Size=4 -> קטן ל-2. זורק את m1 ו-m2 (2 הפריטים הישנים ביותר)
+
+        assertEquals(2, cb.getMaxSize());
+        assertEquals(2, cb.getSize());
+        assertTrue(cb.getDataLossResizeFlag(), "Data loss flag should be set.");
+
+        // רק m3, m4 צריכים להישאר, בסדר זה
+        assertEquals(m3, cb.pop());
+        assertEquals(m4, cb.pop());
+        assertTrue(cb.isEmpty());
+    }
+}
